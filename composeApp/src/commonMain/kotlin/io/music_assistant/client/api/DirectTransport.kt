@@ -58,6 +58,8 @@ class DirectTransport(
     private val _messages = MutableSharedFlow<JsonObject>(extraBufferCapacity = 10)
     override val messages = _messages.asSharedFlow()
 
+    private val connectAttempt = ConnectAttempt(DIRECT_CONNECT_TIMEOUT_MS)
+
     private var connectionJob: Job? = null
 
     @Volatile
@@ -91,11 +93,12 @@ class DirectTransport(
     private suspend fun openWebSocket(
         info: ConnectionInfo,
         onConnected: () -> Unit = {},
-    ) {
+    ) = connectAttempt.run { onEstablished ->
         val block: suspend DefaultClientWebSocketSession.() -> Unit = {
             session = this
             wasConnected = true
             _state.value = TransportState.Connected
+            onEstablished()
             onConnected()
             try {
                 while (true) {
@@ -165,3 +168,15 @@ class DirectTransport(
         scope.cancel()
     }
 }
+
+/**
+ * One reconnect attempt may not spend the Darwin engine's full request timeout
+ * (60 s) on a handshake. The iOS drive log showed a single attempt blocking
+ * recovery for 59.5 s while the tunnel was down; with this bound the reconnect
+ * ladder can retry several times in that window instead.
+ *
+ * A healthy handshake takes under a second (0.75 s cold start, 0.3–0.6 s on the
+ * reconnects in the same log), so 10 s leaves room for a slow tunnel without
+ * hiding a hung attempt.
+ */
+private const val DIRECT_CONNECT_TIMEOUT_MS = 10_000L
